@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "code-graph-analysis"
+version = "0.1.0"
+description = "Static code analysis: build call graphs and assess impact/blast radius of changes"
+requires-python = ">=3.10"
+dependencies = [
+    "tree-sitter>=0.24",
+    "tree-sitter-python>=0.23",
+    "tree-sitter-javascript>=0.23",
+    "tree-sitter-typescript>=0.23",
+    "tree-sitter-java>=0.23",
+    "tree-sitter-go>=0.23",
+    "tree-sitter-rust>=0.23",
+    "tree-sitter-c>=0.23",
+    "tree-sitter-cpp>=0.23",
+    "tree-sitter-c-sharp>=0.23",
+    "tree-sitter-ruby>=0.23",
+    "tree-sitter-php>=0.23",
+    "tree-sitter-kotlin>=0.23",
+    # tree-sitter-swift not available on PyPI with compatible version
+    "networkx>=3.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+viz = ["pyvis>=0.3"]
+
+[project.scripts]
+code-graph-analysis = "code_graph_analysis.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
