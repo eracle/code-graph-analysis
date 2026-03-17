@@ -43,24 +43,18 @@ def _collect_files(root: Path) -> list[Path]:
     return files
 
 
-def analyze(root: Path, verbose: bool = False) -> CodeGraph:
-    """Analyze a codebase and return the constructed code graph."""
-    root = root.resolve()
-    files = _collect_files(root)
-
-    if verbose:
-        print(f"Found {len(files)} source files", file=sys.stderr)
-
-    graph = CodeGraph()
-    symbols = SymbolTable()
-    ctx = ResolutionContext(symbols)
-
-    # Relative paths for all files
-    rel_paths = [str(f.relative_to(root)) for f in files]
-    all_files_set = set(rel_paths)
-    suffix_index = build_suffix_index(rel_paths)
-
-    # ---- Pass 1: Parse all files, extract symbols & imports ----
+def _pass1_extract(
+    files: list[Path],
+    rel_paths: list[str],
+    root: Path,
+    graph: CodeGraph,
+    symbols: SymbolTable,
+    ctx: ResolutionContext,
+    suffix_index: dict,
+    all_files_set: set[str],
+    verbose: bool,
+) -> list[tuple[str, FileExtractions]]:
+    """Pass 1: Parse all files, extract symbols & imports."""
     file_extractions: list[tuple[str, FileExtractions]] = []
 
     for file_path, rel_path in zip(files, rel_paths):
@@ -122,6 +116,42 @@ def analyze(root: Path, verbose: bool = False) -> CodeGraph:
 
         file_extractions.append((rel_path, extractions))
 
+    return file_extractions
+
+
+def _pass2_resolve(
+    file_extractions: list[tuple[str, FileExtractions]],
+    ctx: ResolutionContext,
+    graph: CodeGraph,
+) -> None:
+    """Pass 2: Resolve calls & heritage (needs complete symbol table + import map)."""
+    for rel_path, extractions in file_extractions:
+        process_calls(rel_path, extractions.calls, extractions.symbols, ctx, graph)
+        process_heritage(rel_path, extractions.heritage, ctx, graph)
+
+
+def analyze(root: Path, verbose: bool = False) -> CodeGraph:
+    """Analyze a codebase and return the constructed code graph."""
+    root = root.resolve()
+    files = _collect_files(root)
+
+    if verbose:
+        print(f"Found {len(files)} source files", file=sys.stderr)
+
+    graph = CodeGraph()
+    symbols = SymbolTable()
+    ctx = ResolutionContext(symbols)
+
+    # Relative paths for all files
+    rel_paths = [str(f.relative_to(root)) for f in files]
+    all_files_set = set(rel_paths)
+    suffix_index = build_suffix_index(rel_paths)
+
+    # ---- Pass 1: Parse all files, extract symbols & imports ----
+    file_extractions = _pass1_extract(
+        files, rel_paths, root, graph, symbols, ctx, suffix_index, all_files_set, verbose,
+    )
+
     if verbose:
         print(
             f"Symbols: {symbols.global_symbol_count} unique names across {symbols.file_count} files",
@@ -131,9 +161,7 @@ def analyze(root: Path, verbose: bool = False) -> CodeGraph:
         print(f"Import edges: {import_edges}", file=sys.stderr)
 
     # ---- Pass 2: Resolve calls & heritage (needs complete symbol table + import map) ----
-    for rel_path, extractions in file_extractions:
-        process_calls(rel_path, extractions.calls, extractions.symbols, ctx, graph)
-        process_heritage(rel_path, extractions.heritage, ctx, graph)
+    _pass2_resolve(file_extractions, ctx, graph)
 
     if verbose:
         stats = graph.stats()

@@ -6,7 +6,6 @@ import re
 from pathlib import Path
 
 import numpy as np
-import networkx as nx
 
 from ..graph import CodeGraph
 from ..models import SymbolKind
@@ -59,12 +58,10 @@ def extract_features(
     if exclude_patterns is None:
         exclude_patterns = DEFAULT_EXCLUDE_PATTERNS
 
-    g: nx.DiGraph = graph._g
-
     # Collect reviewable nodes (skip File kind and excluded paths)
     nodes = [
         (nid, data)
-        for nid, data in g.nodes(data=True)
+        for nid, data in graph.nodes_data()
         if data.get("kind") not in _SKIP_KINDS
         and not _should_exclude(data.get("file_path", ""), exclude_patterns)
     ]
@@ -74,9 +71,9 @@ def extract_features(
     symbol_ids = [nid for nid, _ in nodes]
 
     # Graph-wide metrics (computed once)
-    pagerank = nx.pagerank(g)
-    betweenness = nx.betweenness_centrality(g)
-    clustering = nx.clustering(g.to_undirected())
+    pagerank = graph.pagerank()
+    betweenness = graph.betweenness_centrality()
+    clustering = graph.clustering()
 
     # Tier 2: source metrics
     source_metrics = extract_all_source_metrics(nodes, repo_root=repo_root)
@@ -98,8 +95,8 @@ def extract_features(
 
     rows = []
     for nid, data in nodes:
-        fan_in = g.in_degree(nid)
-        fan_out = g.out_degree(nid)
+        fan_in = graph.in_degree(nid)
+        fan_out = graph.out_degree(nid)
         start = data.get("start_line") or 0
         end = data.get("end_line") or 0
         loc = max(end - start, 0)
@@ -140,7 +137,6 @@ def get_symbol_info(graph: CodeGraph, node_id: str) -> dict | None:
     data = graph.get_node(node_id)
     if data is None:
         return None
-    g = graph._g
     return {
         "id": node_id,
         "name": data.get("name", ""),
@@ -148,7 +144,7 @@ def get_symbol_info(graph: CodeGraph, node_id: str) -> dict | None:
         "file_path": data.get("file_path", ""),
         "start_line": data.get("start_line"),
         "end_line": data.get("end_line"),
-        "fan_in": g.in_degree(node_id),
-        "fan_out": g.out_degree(node_id),
+        "fan_in": graph.in_degree(node_id),
+        "fan_out": graph.out_degree(node_id),
         "loc": max((data.get("end_line") or 0) - (data.get("start_line") or 0), 0),
     }

@@ -5,7 +5,11 @@ import os
 from pathlib import Path
 
 from ..parsing.extractor import RawImport
+from ..parsing.languages import EXTENSION_MAP
 from ..resolution import ResolutionContext
+
+_SOURCE_EXTENSIONS = sorted(set(EXTENSION_MAP.keys()))
+_INDEX_FILES = ["/index.ts", "/index.js", "/index.tsx", "/mod.rs", "/__init__.py"]
 
 
 def build_suffix_index(file_paths: list[str]) -> dict[str, list[str]]:
@@ -132,9 +136,7 @@ def resolve_import_path(
 
 def _resolve_relative(from_dir: str, raw_import: str, all_files: set[str]) -> list[str]:
     """Try to resolve as a relative path with various extensions."""
-    extensions = ["", ".py", ".ts", ".tsx", ".js", ".jsx", ".java", ".go", ".rs",
-                  ".c", ".h", ".cpp", ".hpp", ".cs", ".rb", ".php", ".kt", ".swift",
-                  "/index.ts", "/index.js", "/index.tsx", "/mod.rs", "/__init__.py"]
+    extensions = [""] + sorted(_SOURCE_EXTENSIONS) + _INDEX_FILES
 
     base = os.path.normpath(os.path.join(from_dir, raw_import))
 
@@ -153,12 +155,11 @@ def _import_path_variants(normalized: str) -> list[str]:
     variants = [normalized]
 
     # With common extensions
-    for ext in [".py", ".ts", ".tsx", ".js", ".jsx", ".java", ".go", ".rs",
-                ".c", ".h", ".cpp", ".cs", ".rb", ".php", ".kt", ".swift"]:
+    for ext in _SOURCE_EXTENSIONS:
         variants.append(normalized + ext)
 
     # Index files
-    for idx in ["/index.ts", "/index.js", "/index.tsx", "/mod.rs", "/__init__.py"]:
+    for idx in _INDEX_FILES:
         variants.append(normalized + idx)
 
     return variants

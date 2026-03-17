@@ -71,6 +71,24 @@ class CodeGraph:
                     break
         return results
 
+    def in_degree(self, node_id: str) -> int:
+        return self._g.in_degree(node_id)
+
+    def out_degree(self, node_id: str) -> int:
+        return self._g.out_degree(node_id)
+
+    def pagerank(self) -> dict[str, float]:
+        return nx.pagerank(self._g)
+
+    def betweenness_centrality(self) -> dict[str, float]:
+        return nx.betweenness_centrality(self._g)
+
+    def clustering(self) -> dict[str, float]:
+        return nx.clustering(self._g.to_undirected())
+
+    def nodes_data(self) -> list[tuple[str, dict]]:
+        return [(nid, dict(data)) for nid, data in self._g.nodes(data=True)]
+
     @property
     def node_count(self) -> int:
         return self._g.number_of_nodes()

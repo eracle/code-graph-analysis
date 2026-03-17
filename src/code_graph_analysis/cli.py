@@ -11,6 +11,18 @@ def _default_graph_path(repo_path: Path) -> Path:
     return repo_path.resolve() / DEFAULT_STORAGE_DIR / DEFAULT_GRAPH_FILE
 
 
+def _load_graph(args: argparse.Namespace, repo_path: Path | None = None) -> tuple:
+    """Load graph from args or default path. Returns (graph, graph_path)."""
+    if repo_path is None:
+        repo_path = Path(".")
+    graph_path = Path(args.graph) if args.graph else _default_graph_path(repo_path)
+    if not graph_path.exists():
+        print(f"Error: graph not found at {graph_path}. Run 'analyze' first.", file=sys.stderr)
+        sys.exit(1)
+    graph = CodeGraph.load(graph_path)
+    return graph, graph_path
+
+
 def cmd_analyze(args: argparse.Namespace) -> None:
     from .analyzer import analyze
 
@@ -33,12 +45,7 @@ def cmd_analyze(args: argparse.Namespace) -> None:
 def cmd_impact(args: argparse.Namespace) -> None:
     from .commands.impact import format_impact, impact
 
-    graph_path = Path(args.graph) if args.graph else _default_graph_path(Path("."))
-    if not graph_path.exists():
-        print(f"Error: graph not found at {graph_path}. Run 'analyze' first.", file=sys.stderr)
-        sys.exit(1)
-
-    graph = CodeGraph.load(graph_path)
+    graph, graph_path = _load_graph(args)
     result = impact(graph, args.symbol, direction=args.direction, max_depth=args.depth)
 
     if result is None:
@@ -51,12 +58,7 @@ def cmd_impact(args: argparse.Namespace) -> None:
 def cmd_context(args: argparse.Namespace) -> None:
     from .commands.context import context
 
-    graph_path = Path(args.graph) if args.graph else _default_graph_path(Path("."))
-    if not graph_path.exists():
-        print(f"Error: graph not found at {graph_path}. Run 'analyze' first.", file=sys.stderr)
-        sys.exit(1)
-
-    graph = CodeGraph.load(graph_path)
+    graph, graph_path = _load_graph(args)
     result = context(graph, args.symbol)
 
     if result is None:
@@ -71,12 +73,7 @@ def cmd_visualize(args: argparse.Namespace) -> None:
 
     from .commands.visualize import visualize
 
-    graph_path = Path(args.graph) if args.graph else _default_graph_path(Path("."))
-    if not graph_path.exists():
-        print(f"Error: graph not found at {graph_path}. Run 'analyze' first.", file=sys.stderr)
-        sys.exit(1)
-
-    graph = CodeGraph.load(graph_path)
+    graph, graph_path = _load_graph(args)
     output = Path(args.output) if args.output else None
 
     html_path = visualize(graph, output, no_files=args.no_files, no_defines=args.no_defines)
@@ -255,12 +252,7 @@ def cmd_mcp(args: argparse.Namespace) -> None:
 
 
 def cmd_stats(args: argparse.Namespace) -> None:
-    graph_path = Path(args.graph) if args.graph else _default_graph_path(Path("."))
-    if not graph_path.exists():
-        print(f"Error: graph not found at {graph_path}. Run 'analyze' first.", file=sys.stderr)
-        sys.exit(1)
-
-    graph = CodeGraph.load(graph_path)
+    graph, graph_path = _load_graph(args)
     stats = graph.stats()
     print(f"Nodes: {stats['nodes']}")
     print(f"Edges: {stats['edges']}")
