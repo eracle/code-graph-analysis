@@ -234,6 +234,188 @@ def create_server(graph_path: str | None = None):
             "hint": "Use 'search' to find specific symbols or 'impact_analysis' to check blast radius.",
         }
 
+    # --- Improver tools ---
+
+    def _load_improver_state():
+        from .improver.state import ImproverState, default_improver_path
+        path = default_improver_path()
+        if not path.exists():
+            raise FileNotFoundError("Improver not initialized. Run 'improve_init' first.")
+        return ImproverState.load(path), path
+
+    @mcp.tool()
+    def improve_init(path: str = ".") -> dict:
+        """Initialize the active learning code improver. Extracts features from the code graph and sets up the GP model.
+
+        Args:
+            path: Path to repo root (default: current directory).
+        """
+        try:
+            from .improver.features import extract_features
+            from .improver.qualifier import BayesianQualifier
+            from .improver.state import ImproverState, default_improver_path
+
+            graph = _load_graph(_default_path)
+            X, symbol_ids, feature_names = extract_features(graph)
+            qualifier = BayesianQualifier(X=X)
+            graph_path = _resolve_graph_path(_default_path)
+            state = ImproverState(
+                qualifier=qualifier,
+                symbol_ids=symbol_ids,
+                feature_names=feature_names,
+                graph_path=str(graph_path),
+            )
+            out = default_improver_path()
+            state.save(out)
+            return {
+                "status": "ok",
+                "symbols": len(symbol_ids),
+                "features": X.shape[1],
+                "hint": "Use 'improve_next' to get the first symbol to review.",
+            }
+        except ImportError:
+            return _error(
+                "Improver dependencies not installed.",
+                hint="Run: pip install code-graph-analysis[improve]",
+            )
+        except Exception as e:
+            return _error(str(e))
+
+    @mcp.tool()
+    def improve_next() -> dict:
+        """Get the next symbol the GP model recommends for review."""
+        try:
+            from .improver.features import get_symbol_info
+
+            state, _ = _load_improver_state()
+            idx, strategy = state.qualifier.suggest_next()
+            if idx < 0:
+                return {"status": "exhausted", "hint": "All symbols reviewed. Use 'improve_report'."}
+
+            graph = _load_graph(_default_path)
+            node_id = state.symbol_ids[idx]
+            info = get_symbol_info(graph, node_id)
+
+            proba = state.qualifier.predict_proba()
+            p_val = float(proba[idx]) if proba is not None else None
+
+            return {
+                "symbol": info,
+                "predicted_probability": p_val,
+                "mode": strategy,
+                "hint": "Read the source code, then use 'improve_label' with your judgment.",
+            }
+        except FileNotFoundError as e:
+            return _error(str(e), hint="Run 'improve_init' first.")
+        except Exception as e:
+            return _error(str(e))
+
+    @mcp.tool()
+    def improve_label(symbol_id: str, label: int, reason: str = "") -> dict:
+        """Label a symbol after reviewing it.
+
+        Args:
+            symbol_id: The symbol node ID (from improve_next output).
+            label: 0 = code is fine, 1 = needs improvement.
+            reason: Why you gave this label.
+        """
+        try:
+            state, state_path = _load_improver_state()
+
+            idx = state.symbol_index(symbol_id)
+            if idx is None:
+                return _error(f"Symbol '{symbol_id}' not found in improver state.")
+
+            state.qualifier.add_label(idx, label)
+            if reason:
+                state.reasons[idx] = reason
+            state.save(state_path)
+
+            n_neg, n_pos = state.qualifier.class_counts
+            return {
+                "status": "ok",
+                "symbol": symbol_id,
+                "label": label,
+                "balance": {"negative": n_neg, "positive": n_pos},
+                "total_labeled": len(state.qualifier.labels),
+                "hint": "Use 'improve_next' for the next candidate.",
+            }
+        except FileNotFoundError as e:
+            return _error(str(e), hint="Run 'improve_init' first.")
+        except Exception as e:
+            return _error(str(e))
+
+    @mcp.tool()
+    def improve_status() -> dict:
+        """Show active learning progress: how many symbols reviewed, class balance, current mode."""
+        try:
+            state, _ = _load_improver_state()
+            total = len(state.symbol_ids)
+            labeled = len(state.qualifier.labels)
+            n_neg, n_pos = state.qualifier.class_counts
+            mode = "exploit" if n_neg > n_pos else "explore"
+            if labeled < 2 or n_pos == 0 or n_neg == 0:
+                mode = "random (cold start)"
+            return {
+                "total_symbols": total,
+                "labeled": labeled,
+                "positive": n_pos,
+                "negative": n_neg,
+                "progress_pct": round(100 * labeled / total, 1) if total else 0,
+                "mode": mode,
+                "hint": "Use 'improve_next' to continue or 'improve_report' to see rankings.",
+            }
+        except FileNotFoundError as e:
+            return _error(str(e), hint="Run 'improve_init' first.")
+        except Exception as e:
+            return _error(str(e))
+
+    @mcp.tool()
+    def improve_report(top: int = 20) -> dict:
+        """Show symbols ranked by predicted probability of needing improvement.
+
+        Args:
+            top: Number of top candidates to return (default: 20).
+        """
+        try:
+            from .improver.features import get_symbol_info
+
+            state, _ = _load_improver_state()
+            graph = _load_graph(_default_path)
+            proba = state.qualifier.predict_proba()
+
+            if proba is None:
+                return _error(
+                    "Not enough labels. Need at least 1 positive and 1 negative.",
+                    hint="Use 'improve_next' and 'improve_label' to add more labels.",
+                )
+
+            ranked = sorted(range(len(proba)), key=lambda i: proba[i], reverse=True)[:top]
+            rankings = []
+            for rank, idx in enumerate(ranked, 1):
+                node_id = state.symbol_ids[idx]
+                info = get_symbol_info(graph, node_id)
+                entry = {
+                    "rank": rank,
+                    "probability": round(float(proba[idx]), 4),
+                    **info,
+                    "labeled": idx in state.qualifier.labels,
+                }
+                if idx in state.qualifier.labels:
+                    entry["label"] = state.qualifier.labels[idx]
+                if idx in state.reasons:
+                    entry["reason"] = state.reasons[idx]
+                rankings.append(entry)
+
+            return {
+                "rankings": rankings,
+                "hint": "Symbols at the top are most likely to need improvement.",
+            }
+        except FileNotFoundError as e:
+            return _error(str(e), hint="Run 'improve_init' first.")
+        except Exception as e:
+            return _error(str(e))
+
     @mcp.resource("code-graph://overview")
     def overview() -> str:
         """Graph status: path, last modified, and basic stats."""
