@@ -6,3 +6,4 @@ dist/
 build/
 *.pickle
 src/lib/
+.idea/

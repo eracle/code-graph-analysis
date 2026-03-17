@@ -60,6 +60,17 @@ class CodeGraph:
         """Find all node IDs matching the given symbol name."""
         return [nid for nid, data in self._g.nodes(data=True) if data.get("name") == name]
 
+    def search_by_name(self, pattern: str, limit: int = 50) -> list[tuple[str, dict]]:
+        """Case-insensitive substring search over node names."""
+        p = pattern.lower()
+        results = []
+        for nid, data in self._g.nodes(data=True):
+            if p in data.get("name", "").lower():
+                results.append((nid, dict(data)))
+                if len(results) >= limit:
+                    break
+        return results
+
     @property
     def node_count(self) -> int:
         return self._g.number_of_nodes()

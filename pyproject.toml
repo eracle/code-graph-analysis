@@ -28,6 +28,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
 viz = ["pyvis>=0.3"]
+mcp = ["mcp>=1.0"]
 
 [project.scripts]
 code-graph-analysis = "code_graph_analysis.cli:main"

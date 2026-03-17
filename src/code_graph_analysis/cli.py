@@ -86,6 +86,21 @@ def cmd_visualize(args: argparse.Namespace) -> None:
         webbrowser.open(f"file://{html_path.resolve()}")
 
 
+def cmd_mcp(args: argparse.Namespace) -> None:
+    try:
+        from .mcp_server import create_server
+    except ImportError:
+        print(
+            "Error: MCP dependencies not installed. Install with:\n"
+            "  pip install code-graph-analysis[mcp]",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    server = create_server(graph_path=args.graph)
+    server.run()
+
+
 def cmd_stats(args: argparse.Namespace) -> None:
     graph_path = Path(args.graph) if args.graph else _default_graph_path(Path("."))
     if not graph_path.exists():
@@ -146,6 +161,11 @@ def main() -> None:
     p_stats = subparsers.add_parser("stats", help="Show graph statistics")
     p_stats.add_argument("-g", "--graph", help="Path to graph pickle file")
     p_stats.set_defaults(func=cmd_stats)
+
+    # mcp
+    p_mcp = subparsers.add_parser("mcp", help="Start MCP server (stdio)")
+    p_mcp.add_argument("-g", "--graph", help="Path to graph pickle file")
+    p_mcp.set_defaults(func=cmd_mcp)
 
     args = parser.parse_args()
     args.func(args)
