@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "code-graph-analysis": {
+      "command": "code-graph-analysis",
+      "args": ["mcp"],
+      "type": "stdio"
+    }
+  }
+}
