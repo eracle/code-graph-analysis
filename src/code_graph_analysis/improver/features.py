@@ -1,14 +1,17 @@
-"""Extract Tier 1 feature vectors from a CodeGraph."""
+"""Extract feature vectors from a CodeGraph (Tier 1 graph + Tier 2 source + Tier 3 git)."""
 
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import numpy as np
 import networkx as nx
 
 from ..graph import CodeGraph
 from ..models import SymbolKind
+from .source_metrics import SOURCE_METRIC_NAMES, extract_all_source_metrics
+from .git_metrics import GIT_METRIC_NAMES, extract_git_metrics
 
 # Kinds we actually want to review (callable/structural code, not File nodes)
 _SKIP_KINDS = {SymbolKind.FILE.value}
@@ -36,14 +39,17 @@ def _should_exclude(file_path: str, exclude_patterns: list[str]) -> bool:
 def extract_features(
     graph: CodeGraph,
     exclude_patterns: list[str] | None = None,
+    repo_root: Path | None = None,
 ) -> tuple[np.ndarray, list[str], list[str]]:
-    """Build a feature matrix from graph metrics (Tier 1).
+    """Build a feature matrix from graph + source + git metrics.
 
     Args:
         graph: The code graph to extract features from.
         exclude_patterns: Regex patterns to exclude file paths. Uses sensible
             defaults (vendored libs, minified files) if None. Pass [] to
             include everything.
+        repo_root: Repository root for reading source files and git history.
+            Defaults to cwd.
 
     Returns:
         features: ndarray of shape (n_symbols, n_features)
@@ -72,12 +78,22 @@ def extract_features(
     betweenness = nx.betweenness_centrality(g)
     clustering = nx.clustering(g.to_undirected())
 
+    # Tier 2: source metrics
+    source_metrics = extract_all_source_metrics(nodes, repo_root=repo_root)
+
+    # Tier 3: git metrics (per file, shared across symbols in same file)
+    file_paths = list({data.get("file_path", "") for _, data in nodes if data.get("file_path")})
+    git_metrics = extract_git_metrics(file_paths, repo_root=repo_root)
+
     # Build feature rows
     numeric_names = [
         "fan_in", "fan_out", "fan_ratio", "is_leaf", "is_root",
         "loc", "pagerank", "betweenness", "clustering_coeff",
     ]
-    feature_names = numeric_names + [f"kind_{k}" for k in _KIND_ORDER]
+    feature_names = (
+        numeric_names + SOURCE_METRIC_NAMES + GIT_METRIC_NAMES
+        + [f"kind_{k}" for k in _KIND_ORDER]
+    )
     n_kind = len(_KIND_ORDER)
 
     rows = []
@@ -100,12 +116,21 @@ def extract_features(
             clustering.get(nid, 0.0),
         ]
 
+        # Tier 2: source metrics for this symbol
+        sm = source_metrics.get(nid, {})
+        source_vals = [sm.get(name, 0) for name in SOURCE_METRIC_NAMES]
+
+        # Tier 3: git metrics for this symbol's file
+        fp = data.get("file_path", "")
+        gm = git_metrics.get(fp, {})
+        git_vals = [gm.get(name, 0) for name in GIT_METRIC_NAMES]
+
         kind_onehot = [0.0] * n_kind
         kind_val = data.get("kind", "")
         if kind_val in _KIND_INDEX:
             kind_onehot[_KIND_INDEX[kind_val]] = 1.0
 
-        rows.append(numeric + kind_onehot)
+        rows.append(numeric + source_vals + git_vals + kind_onehot)
 
     return np.array(rows, dtype=np.float64), symbol_ids, feature_names
 

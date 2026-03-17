@@ -112,7 +112,8 @@ def _load_improver_state(args):
 
 def cmd_improve_init(args: argparse.Namespace) -> None:
     extract_features, _, BayesianQualifier, ImproverState, default_improver_path = _load_improver_deps()
-    graph_path = Path(args.graph) if args.graph else _default_graph_path(Path("."))
+    repo_root = Path(getattr(args, "path", ".")).resolve()
+    graph_path = Path(args.graph) if args.graph else _default_graph_path(repo_root)
     if not graph_path.exists():
         print(f"Error: graph not found at {graph_path}. Run 'analyze' first.", file=sys.stderr)
         sys.exit(1)
@@ -122,8 +123,10 @@ def cmd_improve_init(args: argparse.Namespace) -> None:
         exclude = []
     else:
         exclude = getattr(args, "exclude", None)  # None = use defaults
-    X, symbol_ids, feature_names = extract_features(graph, exclude_patterns=exclude)
-    qualifier = BayesianQualifier(X=X)
+    X, symbol_ids, feature_names = extract_features(
+        graph, exclude_patterns=exclude, repo_root=repo_root,
+    )
+    qualifier = BayesianQualifier(X=X, feature_names=feature_names)
     state = ImproverState(
         qualifier=qualifier,
         symbol_ids=symbol_ids,
@@ -140,24 +143,35 @@ def cmd_improve_next(args: argparse.Namespace) -> None:
     _, get_symbol_info, _, _, _ = _load_improver_deps()
     state, state_path = _load_improver_state(args)
 
-    idx, strategy = state.qualifier.suggest_next()
-    if idx < 0:
-        print("All symbols have been reviewed.")
-        return
-
+    count = getattr(args, "count", 1) or 1
     graph = CodeGraph.load(Path(state.graph_path))
-    node_id = state.symbol_ids[idx]
-    info = get_symbol_info(graph, node_id)
-
     proba = state.qualifier.predict_proba()
-    p_str = f"{proba[idx]:.3f}" if proba is not None else "n/a"
 
-    print(f"Strategy: {strategy}")
-    print(f"Symbol:   {info['name']} ({info['kind']})")
-    print(f"File:     {info['file_path']}:{info['start_line']}-{info['end_line']}")
-    print(f"Fan-in:   {info['fan_in']}  Fan-out: {info['fan_out']}  LOC: {info['loc']}")
-    print(f"P(needs improvement): {p_str}")
-    print(f"ID:       {node_id}")
+    if count == 1:
+        idx, strategy = state.qualifier.suggest_next()
+        if idx < 0:
+            print("All symbols have been reviewed.")
+            return
+        suggestions = [(idx, strategy)]
+    else:
+        suggestions = state.qualifier.suggest_next_batch(count)
+        if suggestions and suggestions[0][0] < 0:
+            print("All symbols have been reviewed.")
+            return
+
+    for i, (idx, strategy) in enumerate(suggestions):
+        node_id = state.symbol_ids[idx]
+        info = get_symbol_info(graph, node_id)
+        p_str = f"{proba[idx]:.3f}" if proba is not None else "n/a"
+
+        if i > 0:
+            print()
+        print(f"Strategy: {strategy}")
+        print(f"Symbol:   {info['name']} ({info['kind']})")
+        print(f"File:     {info['file_path']}:{info['start_line']}-{info['end_line']}")
+        print(f"Fan-in:   {info['fan_in']}  Fan-out: {info['fan_out']}  LOC: {info['loc']}")
+        print(f"P(needs improvement): {p_str}")
+        print(f"ID:       {node_id}")
 
 
 def cmd_improve_label(args: argparse.Namespace) -> None:
@@ -191,9 +205,7 @@ def cmd_improve_status(args: argparse.Namespace) -> None:
     total = len(state.symbol_ids)
     labeled = len(state.qualifier.labels)
     n_neg, n_pos = state.qualifier.class_counts
-    mode = "exploit" if n_neg > n_pos else "explore"
-    if labeled < 2 or n_pos == 0 or n_neg == 0:
-        mode = "random (cold start)"
+    mode = state.qualifier.current_mode
     pct = 100 * labeled / total if total else 0
     print(f"Symbols:  {total}")
     print(f"Reviewed: {labeled} ({pct:.1f}%)")
@@ -313,6 +325,7 @@ def main() -> None:
     improve_sub = p_improve.add_subparsers(dest="improve_command", required=True)
 
     p_imp_init = improve_sub.add_parser("init", help="Initialize improver from code graph")
+    p_imp_init.add_argument("--path", default=".", help="Path to repo root (default: .)")
     p_imp_init.add_argument("-g", "--graph", help="Path to graph pickle file")
     p_imp_init.add_argument("-e", "--exclude", action="append",
                             help="Regex pattern to exclude file paths (repeatable). "
@@ -322,6 +335,8 @@ def main() -> None:
     p_imp_init.set_defaults(func=cmd_improve_init)
 
     p_imp_next = improve_sub.add_parser("next", help="Get next symbol to review")
+    p_imp_next.add_argument("-n", "--count", type=int, default=1,
+                            help="Number of candidates to suggest (default: 1)")
     p_imp_next.add_argument("-g", "--graph", help="Path to graph pickle file")
     p_imp_next.set_defaults(func=cmd_improve_next)
 

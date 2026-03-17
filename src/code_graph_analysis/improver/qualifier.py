@@ -20,14 +20,22 @@ class BayesianQualifier:
 
     MAX_IMBALANCE_RATIO = 2
     N_MC_SAMPLES = 100
+    MIN_EXPLORE_LABELS = 6
+    EXPLOIT_EXPLORE_PROB = 0.2
 
-    def __init__(self, X: np.ndarray, seed: int = 42) -> None:
+    def __init__(
+        self,
+        X: np.ndarray,
+        seed: int = 42,
+        feature_names: list[str] | None = None,
+    ) -> None:
         self.X = np.asarray(X, dtype=np.float64)
         self.n_features = self.X.shape[1]
         self.labels: dict[int, int] = {}  # row_idx -> 0 or 1
         self._pipeline: Pipeline | None = None
         self._fitted = False
         self._rng = np.random.RandomState(seed)
+        self._feature_names = feature_names
 
     @property
     def class_counts(self) -> tuple[int, int]:
@@ -112,34 +120,103 @@ class BayesianQualifier:
         p_pred = p_samples.mean(axis=0)
         return _binary_entropy(p_pred) - _binary_entropy(p_samples).mean(axis=0)
 
+    def _cold_start_scores(self) -> np.ndarray:
+        """Heuristic scores for cold start: LOC * fan_out + 100 * pagerank + noise."""
+        n = len(self.X)
+        scores = np.zeros(n)
+
+        # Resolve feature indices
+        names = self._feature_names or []
+        loc_idx = names.index("loc") if "loc" in names else None
+        fan_out_idx = names.index("fan_out") if "fan_out" in names else None
+        pagerank_idx = names.index("pagerank") if "pagerank" in names else None
+
+        for i in range(n):
+            loc = self.X[i, loc_idx] if loc_idx is not None else 0.0
+            fan_out = self.X[i, fan_out_idx] if fan_out_idx is not None else 0.0
+            pr = self.X[i, pagerank_idx] if pagerank_idx is not None else 0.0
+            scores[i] = loc * fan_out + 100.0 * pr
+
+        # Add small noise to break ties
+        scores += self._rng.uniform(0, 1, size=n)
+        return scores
+
+    @property
+    def current_mode(self) -> str:
+        """Return the current strategy mode based on label state."""
+        n_neg, n_pos = self.class_counts
+        labeled = len(self.labels)
+        if labeled < 2 or n_pos == 0 or n_neg == 0:
+            return "cold_start"
+        if labeled < self.MIN_EXPLORE_LABELS:
+            return "explore (min phase)"
+        if n_neg > n_pos:
+            return "exploit"
+        return "explore"
+
+    def _score_candidates(
+        self, candidates: list[int], *, explore_in_exploit: bool = True,
+    ) -> tuple[np.ndarray, str]:
+        """Score all rows and return (scores, strategy).
+
+        Falls back to cold-start heuristic when the GP cannot fit.
+        """
+        n_neg, n_pos = self.class_counts
+
+        # Cold start
+        if len(self.labels) < 2 or len(set(self.labels.values())) < 2:
+            return self._cold_start_scores(), "cold_start"
+
+        # Minimum exploration phase
+        if len(self.labels) < self.MIN_EXPLORE_LABELS:
+            scores = self._bald_scores()
+            if scores is not None:
+                return scores, "explore"
+            return self._cold_start_scores(), "cold_start"
+
+        # Exploit with occasional exploration
+        if n_neg > n_pos:
+            if explore_in_exploit and self._rng.rand() < self.EXPLOIT_EXPLORE_PROB:
+                scores = self._bald_scores()
+                if scores is not None:
+                    return scores, "explore"
+            scores = self.predict_proba()
+            if scores is not None:
+                return scores, "exploit"
+            return self._cold_start_scores(), "cold_start"
+
+        # Explore
+        scores = self._bald_scores()
+        if scores is not None:
+            return scores, "explore"
+        return self._cold_start_scores(), "cold_start"
+
     def suggest_next(self) -> tuple[int, str]:
         """Return (row_index, strategy) for the next symbol to review.
 
-        Strategy is 'explore' (BALD), 'exploit' (high P), or 'random' (cold start).
+        Strategy is 'explore' (BALD), 'exploit' (high P), or 'cold_start'.
         """
-        labeled = set(self.labels.keys())
-        candidates = [i for i in range(len(self.X)) if i not in labeled]
+        candidates = [i for i in range(len(self.X)) if i not in self.labels]
         if not candidates:
             return -1, "exhausted"
 
-        n_neg, n_pos = self.class_counts
-
-        # Cold start: not enough labels for GP
-        if len(self.labels) < 2 or len(set(self.labels.values())) < 2:
-            idx = self._rng.choice(candidates)
-            return int(idx), "random"
-
-        if n_neg > n_pos:
-            scores = self.predict_proba()
-            strategy = "exploit"
-        else:
-            scores = self._bald_scores()
-            strategy = "explore"
-
-        if scores is None:
-            idx = self._rng.choice(candidates)
-            return int(idx), "random"
-
+        scores, strategy = self._score_candidates(candidates)
         candidate_scores = [(i, scores[i]) for i in candidates]
         best = max(candidate_scores, key=lambda x: x[1])
         return best[0], strategy
+
+    def suggest_next_batch(self, n: int) -> list[tuple[int, str]]:
+        """Return top-N candidates without duplicates."""
+        candidates = [i for i in range(len(self.X)) if i not in self.labels]
+        if not candidates:
+            return [(-1, "exhausted")]
+
+        scores, strategy = self._score_candidates(
+            candidates, explore_in_exploit=True,
+        )
+        candidate_scores = sorted(
+            [(i, scores[i]) for i in candidates],
+            key=lambda x: x[1],
+            reverse=True,
+        )
+        return [(idx, strategy) for idx, _score in candidate_scores[:n]]

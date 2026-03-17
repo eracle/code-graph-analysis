@@ -255,9 +255,12 @@ def create_server(graph_path: str | None = None):
             from .improver.qualifier import BayesianQualifier
             from .improver.state import ImproverState, default_improver_path
 
+            repo_root = Path(path).resolve()
             graph = _load_graph(_default_path)
-            X, symbol_ids, feature_names = extract_features(graph)
-            qualifier = BayesianQualifier(X=X)
+            X, symbol_ids, feature_names = extract_features(
+                graph, repo_root=repo_root,
+            )
+            qualifier = BayesianQualifier(X=X, feature_names=feature_names)
             graph_path = _resolve_graph_path(_default_path)
             state = ImproverState(
                 qualifier=qualifier,
@@ -282,28 +285,48 @@ def create_server(graph_path: str | None = None):
             return _error(str(e))
 
     @mcp.tool()
-    def improve_next() -> dict:
-        """Get the next symbol the GP model recommends for review."""
+    def improve_next(count: int = 1) -> dict:
+        """Get the next symbol(s) the GP model recommends for review.
+
+        Args:
+            count: Number of candidates to suggest (default: 1).
+        """
         try:
             from .improver.features import get_symbol_info
 
             state, _ = _load_improver_state()
-            idx, strategy = state.qualifier.suggest_next()
-            if idx < 0:
-                return {"status": "exhausted", "hint": "All symbols reviewed. Use 'improve_report'."}
-
             graph = _load_graph(_default_path)
-            node_id = state.symbol_ids[idx]
-            info = get_symbol_info(graph, node_id)
-
             proba = state.qualifier.predict_proba()
-            p_val = float(proba[idx]) if proba is not None else None
 
+            if count <= 1:
+                idx, strategy = state.qualifier.suggest_next()
+                if idx < 0:
+                    return {"status": "exhausted", "hint": "All symbols reviewed. Use 'improve_report'."}
+                suggestions = [(idx, strategy)]
+            else:
+                suggestions = state.qualifier.suggest_next_batch(count)
+                if suggestions and suggestions[0][0] < 0:
+                    return {"status": "exhausted", "hint": "All symbols reviewed. Use 'improve_report'."}
+
+            candidates = []
+            for idx, strategy in suggestions:
+                node_id = state.symbol_ids[idx]
+                info = get_symbol_info(graph, node_id)
+                p_val = float(proba[idx]) if proba is not None else None
+                candidates.append({
+                    "symbol": info,
+                    "predicted_probability": p_val,
+                    "mode": strategy,
+                })
+
+            if len(candidates) == 1:
+                return {
+                    **candidates[0],
+                    "hint": "Read the source code, then use 'improve_label' with your judgment.",
+                }
             return {
-                "symbol": info,
-                "predicted_probability": p_val,
-                "mode": strategy,
-                "hint": "Read the source code, then use 'improve_label' with your judgment.",
+                "candidates": candidates,
+                "hint": "Read the source code for each, then use 'improve_label' with your judgment.",
             }
         except FileNotFoundError as e:
             return _error(str(e), hint="Run 'improve_init' first.")
@@ -353,9 +376,7 @@ def create_server(graph_path: str | None = None):
             total = len(state.symbol_ids)
             labeled = len(state.qualifier.labels)
             n_neg, n_pos = state.qualifier.class_counts
-            mode = "exploit" if n_neg > n_pos else "explore"
-            if labeled < 2 or n_pos == 0 or n_neg == 0:
-                mode = "random (cold start)"
+            mode = state.qualifier.current_mode
             return {
                 "total_symbols": total,
                 "labeled": labeled,

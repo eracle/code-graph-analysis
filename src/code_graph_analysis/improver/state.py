@@ -19,6 +19,7 @@ class ImproverState:
     feature_names: list[str]
     reasons: dict[int, str] = field(default_factory=dict)
     graph_path: str = ""
+    version: int = 2
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
